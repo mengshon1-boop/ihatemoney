@@ -378,6 +378,20 @@ class Project(db.Model):
             )
         return pretty_bills
 
+    def get_existing_external_ids(self):
+        """Return a set of existing external_ids for this project"""
+        existing = (
+            db.session.query(Bill.external_id)
+            .join(Person)
+            .join(Project)
+            .filter(Bill.payer_id == Person.id)
+            .filter(Person.project_id == Project.id)
+            .filter(Project.id == self.id)
+            .filter(Bill.external_id.isnot(None))
+            .all()
+        )
+        return {row[0] for row in existing}
+
     def switch_currency(self, new_currency):
         if new_currency == self.default_currency:
             return
@@ -723,6 +737,8 @@ class Bill(db.Model):
     original_currency = db.Column(db.String(3))
     converted_amount = db.Column(db.Float)
 
+    external_id = db.Column(db.String(255), nullable=True)
+
     archive = db.Column(db.Integer, db.ForeignKey("archive.id"))
 
     currency_helper = CurrencyConverter()
@@ -738,6 +754,7 @@ class Bill(db.Model):
         project_default_currency: str = "",
         what: str = "",
         bill_type: str = "Expense",
+        external_id: str = None,
     ):
         super().__init__()
         self.amount = amount
@@ -748,6 +765,7 @@ class Bill(db.Model):
         self.payer_id = payer_id
         self.what = what
         self.bill_type = BillType(bill_type)
+        self.external_id = external_id
         self.converted_amount = self.currency_helper.exchange_currency(
             self.amount, self.original_currency, project_default_currency
         )
@@ -766,6 +784,7 @@ class Bill(db.Model):
             "external_link": self.external_link,
             "original_currency": self.original_currency,
             "converted_amount": self.converted_amount,
+            "external_id": self.external_id,
         }
 
     def pay_each_default(self, amount):
