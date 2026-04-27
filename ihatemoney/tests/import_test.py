@@ -1,5 +1,6 @@
 import copy
 import json
+from io import BytesIO
 
 import pytest
 
@@ -427,7 +428,7 @@ class TestExport(IhatemoneyTestCase):
                 "currency": "XXX",
                 "payer_name": "jeanne",
                 "payer_weight": 1.0,
-                "owers": ["zorglub", "tata"],
+                "owers": ["tata", "zorglub"],
             },
             {
                 "date": "2016-12-31",
@@ -437,7 +438,7 @@ class TestExport(IhatemoneyTestCase):
                 "currency": "XXX",
                 "payer_name": "zorglub",
                 "payer_weight": 2.0,
-                "owers": ["zorglub", "jeanne", "tata", "p\xe9p\xe9"],
+                "owers": ["jeanne", "p\xe9p\xe9", "tata", "zorglub"],
             },
         ]
         assert json.loads(resp.data.decode("utf-8")) == expected
@@ -447,8 +448,8 @@ class TestExport(IhatemoneyTestCase):
         expected = [
             "date,what,bill_type,amount,currency,payer_name,payer_weight,owers",
             "2017-01-01,refund,Reimbursement,XXX,13.33,tata,1.0,jeanne",
-            '2016-12-31,red wine,Expense,XXX,200.0,jeanne,1.0,"zorglub, tata"',
-            '2016-12-31,à raclette,Expense,10.0,XXX,zorglub,2.0,"zorglub, jeanne, tata, pépé"',
+            '2016-12-31,red wine,Expense,XXX,200.0,jeanne,1.0,"tata, zorglub"',
+            '2016-12-31,à raclette,Expense,10.0,XXX,zorglub,2.0,"jeanne, pépé, tata, zorglub"',
         ]
         received_lines = resp.data.decode("utf-8").split("\n")
 
@@ -724,3 +725,230 @@ class TestImportCSV70(CommonTestCase.Import):
         for d in formatted_data:
             d["owers"] = ", ".join([o for o in d.get("owers", [])])
         return {"file": (list_of_dicts2csv(formatted_data), "test.csv")}
+
+
+class TestExportImportRoundTrip(IhatemoneyTestCase):
+    def _create_project_with_bills(self, project_id, currency="XXX"):
+        self.post_project(project_id, default_currency=currency)
+        self.client.post(f"/{project_id}/members/add", data={"name": "alice", "weight": 1})
+        self.client.post(f"/{project_id}/members/add", data={"name": "bob", "weight": 1})
+        self.client.post(f"/{project_id}/members/add", data={"name": "charlie", "weight": 2})
+
+        self.client.post(
+            f"/{project_id}/add",
+            data={
+                "date": "2024-01-15",
+                "bill_type": "Expense",
+                "what": "Dinner",
+                "payer": 1,
+                "payed_for": [1, 2, 3],
+                "amount": "120.50",
+                "original_currency": currency,
+            },
+        )
+
+        self.client.post(
+            f"/{project_id}/add",
+            data={
+                "date": "2024-01-16",
+                "bill_type": "Reimbursement",
+                "what": "Money transfer",
+                "payer": 2,
+                "payed_for": [1],
+                "amount": "50.25",
+                "original_currency": currency,
+            },
+        )
+
+        self.client.post(
+            f"/{project_id}/add",
+            data={
+                "date": "2024-01-17",
+                "bill_type": "Expense",
+                "what": "Groceries",
+                "payer": 3,
+                "payed_for": [2, 3],
+                "amount": "80.75",
+                "original_currency": currency,
+            },
+        )
+        return self.get_project(project_id)
+
+    def _compare_bills(self, bills1, bills2):
+        assert len(bills1) == len(bills2)
+        bills1_sorted = sorted(bills1, key=lambda x: (x["date"], x["what"]))
+        bills2_sorted = sorted(bills2, key=lambda x: (x["date"], x["what"]))
+        for b1, b2 in zip(bills1_sorted, bills2_sorted):
+            assert b1["what"] == b2["what"]
+            assert b1["bill_type"] == b2["bill_type"]
+            assert round(b1["amount"], 2) == round(b2["amount"], 2)
+            assert b1["currency"] == b2["currency"]
+            assert b1["date"] == b2["date"]
+            assert b1["payer_name"] == b2["payer_name"]
+            assert b1["payer_weight"] == b2["payer_weight"]
+            assert sorted(b1["owers"]) == sorted(b2["owers"])
+
+    def test_json_export_import_roundtrip(self):
+        project_a = self._create_project_with_bills("project_a", currency="EUR")
+        bills_a = project_a.get_pretty_bills(export_format="json")
+
+        resp = self.client.get("/project_a/export/bills.json")
+        exported_data = resp.data
+
+        self.post_project("project_b", default_currency="EUR")
+        self.login("project_b")
+
+        self.client.post(
+            "/project_b/import",
+            data={"file": (BytesIO(exported_data), "bills.json")},
+        )
+
+        project_b = self.get_project("project_b")
+        bills_b = project_b.get_pretty_bills(export_format="json")
+
+        self._compare_bills(bills_a, bills_b)
+
+    def test_csv_export_import_roundtrip(self):
+        project_a = self._create_project_with_bills("project_a", currency="USD")
+        bills_a = project_a.get_pretty_bills(export_format="json")
+
+        resp = self.client.get("/project_a/export/bills.csv")
+        exported_data = resp.data
+
+        self.post_project("project_b", default_currency="USD")
+        self.login("project_b")
+
+        self.client.post(
+            "/project_b/import",
+            data={"file": (BytesIO(exported_data), "bills.csv", "text/csv")},
+            content_type="multipart/form-data",
+        )
+
+        project_b = self.get_project("project_b")
+        bills_b = project_b.get_pretty_bills(export_format="json")
+
+        self._compare_bills(bills_a, bills_b)
+
+    def test_multi_member_split_export_import(self):
+        self.post_project("split_test", default_currency="EUR")
+        self.client.post("/split_test/members/add", data={"name": "a", "weight": 1})
+        self.client.post("/split_test/members/add", data={"name": "b", "weight": 1})
+        self.client.post("/split_test/members/add", data={"name": "c", "weight": 1})
+        self.client.post("/split_test/members/add", data={"name": "d", "weight": 1})
+
+        self.client.post(
+            "/split_test/add",
+            data={
+                "date": "2024-01-20",
+                "bill_type": "Expense",
+                "what": "Trip expenses",
+                "payer": 1,
+                "payed_for": [1, 2, 3, 4],
+                "amount": "400.00",
+                "original_currency": "EUR",
+            },
+        )
+
+        project_a = self.get_project("split_test")
+        bills_a = project_a.get_pretty_bills(export_format="json")
+        assert sorted(bills_a[0]["owers"]) == ["a", "b", "c", "d"]
+
+        resp = self.client.get("/split_test/export/bills.json")
+        exported_data = resp.data
+
+        self.post_project("split_test_b", default_currency="EUR")
+        self.login("split_test_b")
+
+        self.client.post(
+            "/split_test_b/import",
+            data={"file": (BytesIO(exported_data), "bills.json")},
+        )
+
+        project_b = self.get_project("split_test_b")
+        bills_b = project_b.get_pretty_bills(export_format="json")
+
+        assert sorted(bills_b[0]["owers"]) == ["a", "b", "c", "d"]
+        self._compare_bills(bills_a, bills_b)
+
+    def test_reimbursement_export_import(self):
+        self.post_project("reimburse_test", default_currency="GBP")
+        self.client.post("/reimburse_test/members/add", data={"name": "payer1", "weight": 1})
+        self.client.post("/reimburse_test/members/add", data={"name": "receiver1", "weight": 1})
+        self.client.post("/reimburse_test/members/add", data={"name": "receiver2", "weight": 1})
+
+        self.client.post(
+            "/reimburse_test/add",
+            data={
+                "date": "2024-02-01",
+                "bill_type": "Reimbursement",
+                "what": "Rent reimbursement",
+                "payer": 1,
+                "payed_for": [2, 3],
+                "amount": "1000.00",
+                "original_currency": "GBP",
+            },
+        )
+
+        project_a = self.get_project("reimburse_test")
+        bills_a = project_a.get_pretty_bills(export_format="json")
+        assert bills_a[0]["bill_type"] == "Reimbursement"
+        assert sorted(bills_a[0]["owers"]) == ["receiver1", "receiver2"]
+
+        resp = self.client.get("/reimburse_test/export/bills.json")
+        exported_data = resp.data
+
+        self.post_project("reimburse_test_b", default_currency="GBP")
+        self.login("reimburse_test_b")
+
+        self.client.post(
+            "/reimburse_test_b/import",
+            data={"file": (BytesIO(exported_data), "bills.json")},
+        )
+
+        project_b = self.get_project("reimburse_test_b")
+        bills_b = project_b.get_pretty_bills(export_format="json")
+
+        assert bills_b[0]["bill_type"] == "Reimbursement"
+        self._compare_bills(bills_a, bills_b)
+
+    def test_amount_precision_export_import(self):
+        self.post_project("precision_test", default_currency="EUR")
+        self.client.post("/precision_test/members/add", data={"name": "test", "weight": 1})
+
+        self.client.post(
+            "/precision_test/add",
+            data={
+                "date": "2024-03-01",
+                "bill_type": "Expense",
+                "what": "Precision test",
+                "payer": 1,
+                "payed_for": [1],
+                "amount": "123.456",
+                "original_currency": "EUR",
+            },
+        )
+
+        project_a = self.get_project("precision_test")
+        bills_a = project_a.get_pretty_bills(export_format="json")
+
+        assert round(bills_a[0]["amount"], 2) == 123.46
+
+        resp = self.client.get("/precision_test/export/bills.json")
+        exported_data = resp.data
+        exported_json = json.loads(exported_data)
+
+        assert round(exported_json[0]["amount"], 2) == 123.46
+
+        self.post_project("precision_test_b", default_currency="EUR")
+        self.login("precision_test_b")
+
+        self.client.post(
+            "/precision_test_b/import",
+            data={"file": (BytesIO(exported_data), "bills.json")},
+        )
+
+        project_b = self.get_project("precision_test_b")
+        bills_b = project_b.get_pretty_bills(export_format="json")
+
+        assert round(bills_b[0]["amount"], 2) == 123.46
+        self._compare_bills(bills_a, bills_b)
