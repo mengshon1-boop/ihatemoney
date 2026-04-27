@@ -508,7 +508,196 @@ class TestUtils:
 
     def test_get_owers_label(self):
         assert get_owers_label(['A', 'B'], ['A', 'B']) == ('everyone', None)
-        assert get_owers_label(['A', 'B'], ['A', 'B', 'C']) == ('everyone', None)
+        assert get_owers_label(['A', 'B'], ['A', 'B', 'C']) == ('list', ['A', 'B', 'C'])
         assert get_owers_label(['A', 'B'], ['C']) == ('list', ['C'])
         assert get_owers_label(['A', 'B', 'C'], ['A', 'B']) == ('list', ['A', 'B'])
         assert get_owers_label(['A', 'B', 'C', 'D'], ['A', 'B']) == ('list', ['A', 'B'])
+
+
+class TestMemberDeactivation(IhatemoneyTestCase):
+    def test_member_with_bills_is_deactivated_not_deleted(self):
+        """Test that a member with bills is deactivated, not deleted."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "test bill",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "10.0",
+            },
+        )
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        assert bob.activated is True
+
+        self.client.post(f"/test_project/members/{bob.id}/delete")
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        assert bob.activated is False
+
+        members_count = len(project.members)
+        assert members_count == 2
+
+    def test_member_without_bills_is_deleted(self):
+        """Test that a member without bills is deleted."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        assert bob.activated is True
+        assert len(project.members) == 2
+
+        self.client.post(f"/test_project/members/{bob.id}/delete")
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        assert bob is None
+        assert len(project.members) == 1
+
+    def test_deactivated_member_not_in_new_bill_defaults(self):
+        """Test that deactivated members are not in new bill form defaults."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Charlie", "weight": 1})
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "test bill",
+                "payer": 1,
+                "payed_for": [1, 2, 3],
+                "bill_type": "Expense",
+                "amount": "10.0",
+            },
+        )
+
+        project = models.Project.query.get_by_name(name="test_project")
+        charlie = models.Person.query.get_by_name(name="Charlie", project=project)
+        self.client.post(f"/test_project/members/{charlie.id}/delete")
+
+        project = models.Project.query.get_by_name(name="test_project")
+        assert len(project.active_members) == 2
+
+        from ihatemoney.forms import get_billform_for
+
+        form = get_billform_for(project)
+        payer_ids = [choice[0] for choice in form.payer.choices if choice[0] != ""]
+        payed_for_ids = [choice[0] for choice in form.payed_for.choices]
+
+        charlie = models.Person.query.get_by_name(name="Charlie", project=project)
+        assert charlie.id not in payer_ids
+        assert charlie.id not in payed_for_ids
+        assert form.payed_for.default == [m.id for m in project.active_members]
+
+    def test_deactivated_member_balance_included_in_calculations(self):
+        """Test that deactivated member balances are included in calculations."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "lunch",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "20.0",
+            },
+        )
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        self.client.post(f"/test_project/members/{bob.id}/delete")
+
+        project = models.Project.query.get_by_name(name="test_project")
+        balance = project.balance
+
+        alice = models.Person.query.get_by_name(name="Alice", project=project)
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+
+        assert balance[alice.id] == 10.0
+        assert balance[bob.id] == -10.0
+
+        stats = project.members_stats
+        stat_member_names = [s["member"].name for s in stats]
+        assert "Alice" in stat_member_names
+        assert "Bob" in stat_member_names
+
+    def test_deactivated_member_appears_in_bill_list(self):
+        """Test that deactivated members appear in historical bill lists."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "dinner",
+                "payer": 2,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "30.0",
+            },
+        )
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        self.client.post(f"/test_project/members/{bob.id}/delete")
+
+        resp = self.client.get("/test_project/")
+        content = resp.data.decode("utf-8")
+
+        assert "Bob" in content
+
+    def test_reactivate_deactivated_member(self):
+        """Test that a deactivated member can be reactivated."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "test bill",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "10.0",
+            },
+        )
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        self.client.post(f"/test_project/members/{bob.id}/delete")
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        assert bob.activated is False
+
+        self.client.post(f"/test_project/members/{bob.id}/reactivate")
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        assert bob.activated is True
