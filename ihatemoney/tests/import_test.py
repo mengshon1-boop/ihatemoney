@@ -1,6 +1,7 @@
 import copy
+import csv
 import json
-from io import BytesIO
+from io import BytesIO, StringIO
 
 import pytest
 
@@ -445,16 +446,38 @@ class TestExport(IhatemoneyTestCase):
 
         # generate csv export of bills
         resp = self.client.get("/raclette/export/bills.csv")
-        expected = [
-            "date,what,bill_type,amount,currency,payer_name,payer_weight,owers",
-            "2017-01-01,refund,Reimbursement,XXX,13.33,tata,1.0,jeanne",
-            '2016-12-31,red wine,Expense,XXX,200.0,jeanne,1.0,"tata, zorglub"',
-            '2016-12-31,à raclette,Expense,10.0,XXX,zorglub,2.0,"jeanne, pépé, tata, zorglub"',
-        ]
-        received_lines = resp.data.decode("utf-8").split("\n")
+        csv_content = StringIO(resp.data.decode("utf-8"))
+        reader = csv.DictReader(csv_content)
+        rows = list(reader)
 
-        for i, line in enumerate(expected):
-            assert set(line.split(",")) == set(received_lines[i].strip("\r").split(","))
+        assert len(rows) == 3
+
+        assert rows[0]["date"] == "2017-01-01"
+        assert rows[0]["what"] == "refund"
+        assert rows[0]["bill_type"] == "Reimbursement"
+        assert float(rows[0]["amount"]) == 13.33
+        assert rows[0]["currency"] == "XXX"
+        assert rows[0]["payer_name"] == "tata"
+        assert float(rows[0]["payer_weight"]) == 1.0
+        assert rows[0]["owers"] == "jeanne"
+
+        assert rows[1]["date"] == "2016-12-31"
+        assert rows[1]["what"] == "red wine"
+        assert rows[1]["bill_type"] == "Expense"
+        assert float(rows[1]["amount"]) == 200.0
+        assert rows[1]["currency"] == "XXX"
+        assert rows[1]["payer_name"] == "jeanne"
+        assert float(rows[1]["payer_weight"]) == 1.0
+        assert sorted([o.strip() for o in rows[1]["owers"].split(",")]) == ["tata", "zorglub"]
+
+        assert rows[2]["date"] == "2016-12-31"
+        assert rows[2]["what"] == "à raclette"
+        assert rows[2]["bill_type"] == "Expense"
+        assert float(rows[2]["amount"]) == 10.0
+        assert rows[2]["currency"] == "XXX"
+        assert rows[2]["payer_name"] == "zorglub"
+        assert float(rows[2]["payer_weight"]) == 2.0
+        assert sorted([o.strip() for o in rows[2]["owers"].split(",")]) == ["jeanne", "pépé", "tata", "zorglub"]
 
         # generate json export of transactions
         resp = self.client.get("/raclette/export/transactions.json")
@@ -478,17 +501,26 @@ class TestExport(IhatemoneyTestCase):
 
         # generate csv export of transactions
         resp = self.client.get("/raclette/export/transactions.csv")
+        csv_content = StringIO(resp.data.decode("utf-8"))
+        reader = csv.DictReader(csv_content)
+        rows = list(reader)
 
-        expected = [
-            "amount,currency,receiver,ower",
-            "2.0,XXX,jeanne,pépé",
-            "55.34,XXX,jeanne,tata",
-            "127.33,XXX,jeanne,zorglub",
-        ]
-        received_lines = resp.data.decode("utf-8").split("\n")
+        assert len(rows) == 3
 
-        for i, line in enumerate(expected):
-            assert set(line.split(",")) == set(received_lines[i].strip("\r").split(","))
+        assert float(rows[0]["amount"]) == 2.0
+        assert rows[0]["currency"] == "XXX"
+        assert rows[0]["receiver"] == "jeanne"
+        assert rows[0]["ower"] == "pépé"
+
+        assert float(rows[1]["amount"]) == 55.34
+        assert rows[1]["currency"] == "XXX"
+        assert rows[1]["receiver"] == "jeanne"
+        assert rows[1]["ower"] == "tata"
+
+        assert float(rows[2]["amount"]) == 127.33
+        assert rows[2]["currency"] == "XXX"
+        assert rows[2]["receiver"] == "jeanne"
+        assert rows[2]["ower"] == "zorglub"
 
         # wrong export_format should return a 404
         resp = self.client.get("/raclette/export/transactions.wrong")
