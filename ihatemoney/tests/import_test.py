@@ -747,7 +747,7 @@ class TestImportCSV60(CommonTestCase.Import):
         formatted_data = copy.deepcopy(data)
         for d in formatted_data:
             d["owers"] = ", ".join([o for o in d.get("owers", [])])
-        return {"file": (list_of_dicts2csv(formatted_data), "test.csv")}
+        return {"file": (list_of_dicts2csv(formatted_data), "test.csv", "text/csv")}
 
 
 @pytest.mark.usefixtures("import_data_7_0")
@@ -756,7 +756,7 @@ class TestImportCSV70(CommonTestCase.Import):
         formatted_data = copy.deepcopy(data)
         for d in formatted_data:
             d["owers"] = ", ".join([o for o in d.get("owers", [])])
-        return {"file": (list_of_dicts2csv(formatted_data), "test.csv")}
+        return {"file": (list_of_dicts2csv(formatted_data), "test.csv", "text/csv")}
 
 
 class TestExportImportRoundTrip(IhatemoneyTestCase):

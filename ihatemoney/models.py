@@ -427,7 +427,7 @@ class Project(db.Model):
         db.session.commit()
 
         # Import bills not already in the project
-        project_bills = self.get_pretty_bills()
+        project_bills = self.get_pretty_bills(export_format="json")
         id_dict = {m.name: m.id for m in self.members}
         for b in bills:
             same = False
