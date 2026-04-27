@@ -23,7 +23,7 @@ from sqlalchemy_continuum.plugins import FlaskPlugin
 
 from ihatemoney.currency_convertor import CurrencyConverter
 from ihatemoney.monkeypath_continuum import PatchedTransactionFactory
-from ihatemoney.utils import generate_password_hash, get_members, same_bill, get_owers_label
+from ihatemoney.utils import generate_password_hash, get_members, same_bill, get_owers_label, ImportResult
 from ihatemoney.versioning import (
     ConditionalVersioningManager,
     LoggingMode,
@@ -364,19 +364,34 @@ class Project(db.Model):
             else:
                 owers = ", ".join([ower.name for ower in bill.owers])
 
-            pretty_bills.append(
-                {
-                    "what": bill.what,
-                    "bill_type": bill.bill_type.value,
-                    "amount": round(bill.amount, 2),
-                    "currency": bill.original_currency,
-                    "date": str(bill.date),
-                    "payer_name": Person.query.get(bill.payer_id).name,
-                    "payer_weight": Person.query.get(bill.payer_id).weight,
-                    "owers": owers,
-                }
-            )
+            pretty_bill = {
+                "what": bill.what,
+                "bill_type": bill.bill_type.value,
+                "amount": round(bill.amount, 2),
+                "currency": bill.original_currency,
+                "date": str(bill.date),
+                "payer_name": Person.query.get(bill.payer_id).name,
+                "payer_weight": Person.query.get(bill.payer_id).weight,
+                "owers": owers,
+            }
+            if bill.external_id is not None:
+                pretty_bill["external_id"] = bill.external_id
+            pretty_bills.append(pretty_bill)
         return pretty_bills
+
+    def get_existing_external_ids(self):
+        """Return a set of existing external_ids for this project"""
+        existing = (
+            db.session.query(Bill.external_id)
+            .join(Person)
+            .join(Project)
+            .filter(Bill.payer_id == Person.id)
+            .filter(Person.project_id == Project.id)
+            .filter(Project.id == self.id)
+            .filter(Bill.external_id.isnot(None))
+            .all()
+        )
+        return {row[0] for row in existing}
 
     def switch_currency(self, new_currency):
         if new_currency == self.default_currency:
@@ -452,6 +467,114 @@ class Project(db.Model):
                     raise ValueError(f"Unable to import csv data: {repr(e)}")
                 db.session.add(new_bill)
         db.session.commit()
+
+    def import_simple_bills(self, parsed_rows: list):
+        """Import bills from simplified CSV format with detailed error reporting.
+
+        Expected format for each row (from parse_simple_csv):
+        - row_num: line number for error reporting
+        - date: date string
+        - payer: member name
+        - amount: amount string
+        - what: description
+        - owers: comma-separated member names
+        - external_id: optional external identifier for deduplication
+
+        Returns an ImportResult object with success/failure/skip details.
+        """
+        result = ImportResult()
+
+        if not parsed_rows:
+            return result
+
+        member_names = {m.name for m in self.members}
+        member_id_map = {m.name: m.id for m in self.members}
+
+        existing_external_ids = self.get_existing_external_ids()
+        seen_external_ids_in_csv = set()
+
+        for row in parsed_rows:
+            row_num = row["row_num"]
+            external_id = row.get("external_id")
+
+            if external_id:
+                if external_id in existing_external_ids:
+                    result.add_skipped(
+                        row_num,
+                        f"Skipped - external_id '{external_id}' already exists in project",
+                        external_id
+                    )
+                    continue
+                if external_id in seen_external_ids_in_csv:
+                    result.add_skipped(
+                        row_num,
+                        f"Skipped - duplicate external_id '{external_id}' in this CSV",
+                        external_id
+                    )
+                    continue
+                seen_external_ids_in_csv.add(external_id)
+
+            if row["payer"] not in member_names:
+                result.add_error(row_num, f"payer '{row['payer']}' not found in project members")
+                continue
+
+            if not row["what"]:
+                result.add_error(row_num, "'what' (description) cannot be empty")
+                continue
+
+            parsed_date = None
+            try:
+                parsed_date = parse(row["date"])
+            except (ValueError, TypeError):
+                result.add_error(row_num, f"invalid date format: '{row['date']}'")
+                continue
+
+            amount_value = None
+            try:
+                amount_str = row["amount"].replace(",", ".")
+                amount_value = float(amount_str)
+                if amount_value <= 0:
+                    raise ValueError("amount must be positive")
+            except (ValueError, TypeError):
+                result.add_error(row_num, f"invalid amount: '{row['amount']}'")
+                continue
+
+            ower_names = [o.strip() for o in row["owers"].split(",") if o.strip()]
+            if not ower_names:
+                result.add_error(row_num, "'owers' cannot be empty")
+                continue
+
+            invalid_owers = [name for name in ower_names if name not in member_names]
+            if invalid_owers:
+                result.add_error(
+                    row_num,
+                    f"owers contain non-existent members: {', '.join(invalid_owers)}"
+                )
+                continue
+
+            try:
+                new_bill = Bill(
+                    amount=amount_value,
+                    date=parsed_date,
+                    bill_type="Expense",
+                    external_link="",
+                    original_currency=self.default_currency,
+                    owers=Person.query.get_by_names(ower_names, self),
+                    payer_id=member_id_map[row["payer"]],
+                    project_default_currency=self.default_currency,
+                    what=row["what"],
+                    external_id=external_id,
+                )
+                db.session.add(new_bill)
+                result.add_success(new_bill)
+            except Exception as e:
+                result.add_error(row_num, f"failed to create bill: {str(e)}")
+                continue
+
+        if result.success_count > 0:
+            db.session.commit()
+
+        return result
 
     def remove_member(self, member_id):
         """Remove a member from the project.
@@ -723,6 +846,8 @@ class Bill(db.Model):
     original_currency = db.Column(db.String(3))
     converted_amount = db.Column(db.Float)
 
+    external_id = db.Column(db.String(255), nullable=True)
+
     archive = db.Column(db.Integer, db.ForeignKey("archive.id"))
 
     currency_helper = CurrencyConverter()
@@ -738,6 +863,7 @@ class Bill(db.Model):
         project_default_currency: str = "",
         what: str = "",
         bill_type: str = "Expense",
+        external_id: str = None,
     ):
         super().__init__()
         self.amount = amount
@@ -748,6 +874,7 @@ class Bill(db.Model):
         self.payer_id = payer_id
         self.what = what
         self.bill_type = BillType(bill_type)
+        self.external_id = external_id
         self.converted_amount = self.currency_helper.exchange_currency(
             self.amount, self.original_currency, project_default_currency
         )
@@ -766,6 +893,7 @@ class Bill(db.Model):
             "external_link": self.external_link,
             "original_currency": self.original_currency,
             "converted_amount": self.converted_amount,
+            "external_id": self.external_id,
         }
 
     def pay_each_default(self, amount):

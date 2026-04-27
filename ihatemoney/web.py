@@ -70,6 +70,7 @@ from ihatemoney.utils import (
     limiter,
     list_of_dicts2csv,
     list_of_dicts2json,
+    parse_simple_csv,
     render_localized_template,
     send_email,
 )
@@ -460,64 +461,154 @@ def edit_project():
     )
 
 
+def _is_simple_csv_format(headers):
+    """Check if CSV headers match the simplified format.
+
+    Simplified format has: date, payer, amount, what, owers, (optional) external_id
+    Legacy format has: payer_name, payer_weight, currency, etc.
+    """
+    headers_lower = [h.lower().strip() for h in headers]
+    if "payer" in headers_lower and "payer_name" not in headers_lower:
+        return True
+    return False
+
+
 @main.route("/<project_id>/import", methods=["POST"])
 def import_project():
     form = ImportProjectForm()
     if form.validate():
         try:
             data = form.file.data
-            if data.mimetype == "application/json":
+            filename = data.filename or ""
+            is_json = data.mimetype == "application/json" or filename.lower().endswith(".json")
+            is_csv = data.mimetype == "text/csv" or filename.lower().endswith(".csv")
+
+            if is_json:
                 bills = json.load(data.stream)
-            elif data.mimetype == "text/csv":
-                try:
-                    bills = csv2list_of_dicts(data)
-                except Exception:
-                    raise ValueError(_("Unable to parse CSV"))
+
+                attr = [
+                    "amount",
+                    "bill_type",
+                    "currency",
+                    "date",
+                    "owers",
+                    "payer_name",
+                    "payer_weight",
+                    "what",
+                ]
+                currencies = set()
+                for b in bills:
+                    if "bill_type" not in b:
+                        b["bill_type"] = BillType.default_value()
+                    if b.get("currency", "") in ["", "XXX"]:
+                        b["currency"] = g.project.default_currency
+                    for a in attr:
+                        if a not in b:
+                            raise ValueError(
+                                _("Missing attribute: %(attribute)s", attribute=a)
+                            )
+                    currencies.add(b["currency"])
+
+                if g.project.default_currency == CurrencyConverter.no_currency:
+                    if len(currencies - {CurrencyConverter.no_currency}) >= 2:
+                        raise ValueError(
+                            _(
+                                "Cannot add bills in multiple currencies to a project without default "
+                                "currency"
+                            )
+                        )
+                    for b in bills:
+                        b["currency"] = CurrencyConverter.no_currency
+
+                g.project.import_bills(bills)
+                flash(_("Project successfully uploaded"))
+                return redirect(url_for("main.list_bills"))
+
+            elif is_csv:
+                from io import BytesIO, TextIOWrapper, StringIO
+                import csv as csv_module
+
+                data.stream.seek(0)
+                file_content = data.stream.read()
+                if isinstance(file_content, bytes):
+                    file_content = file_content.decode("utf-8")
+
+                string_file = StringIO(file_content)
+                reader = csv_module.DictReader(string_file)
+                headers = reader.fieldnames if reader.fieldnames else []
+
+                if _is_simple_csv_format(headers):
+                    string_file.seek(0)
+                    try:
+                        parsed_rows = parse_simple_csv(BytesIO(file_content.encode("utf-8")))
+                    except ValueError as e:
+                        raise e
+                    except Exception as e:
+                        raise ValueError(_("Unable to parse CSV: %(error)s", error=str(e)))
+
+                    result = g.project.import_simple_bills(parsed_rows)
+
+                    if result.success_count > 0:
+                        flash(
+                            _("%(count)s bills imported successfully", count=result.success_count),
+                            category="success"
+                        )
+
+                    for msg in result.get_error_messages():
+                        if "Skipped" in str(msg):
+                            flash(msg, category="warning")
+                        else:
+                            flash(msg, category="danger")
+
+                    if result.success_count == 0 and (result.has_errors() or result.skipped_count > 0):
+                        return redirect(request.headers.get("Referer") or url_for(".edit_project"))
+
+                    return redirect(url_for("main.list_bills"))
+                else:
+                    try:
+                        bills = csv2list_of_dicts(BytesIO(file_content.encode("utf-8")))
+                    except Exception:
+                        raise ValueError(_("Unable to parse CSV"))
+
+                    attr = [
+                        "amount",
+                        "bill_type",
+                        "currency",
+                        "date",
+                        "owers",
+                        "payer_name",
+                        "payer_weight",
+                        "what",
+                    ]
+                    currencies = set()
+                    for b in bills:
+                        if "bill_type" not in b:
+                            b["bill_type"] = BillType.default_value()
+                        if b.get("currency", "") in ["", "XXX"]:
+                            b["currency"] = g.project.default_currency
+                        for a in attr:
+                            if a not in b:
+                                raise ValueError(
+                                    _("Missing attribute: %(attribute)s", attribute=a)
+                                )
+                        currencies.add(b["currency"])
+
+                    if g.project.default_currency == CurrencyConverter.no_currency:
+                        if len(currencies - {CurrencyConverter.no_currency}) >= 2:
+                            raise ValueError(
+                                _(
+                                    "Cannot add bills in multiple currencies to a project without default "
+                                    "currency"
+                                )
+                            )
+                        for b in bills:
+                            b["currency"] = CurrencyConverter.no_currency
+
+                    g.project.import_bills(bills)
+                    flash(_("Project successfully uploaded"))
+                    return redirect(url_for("main.list_bills"))
             else:
                 raise ValueError("Unsupported file type")
-
-            # Check data
-            attr = [
-                "amount",
-                "bill_type",
-                "currency",
-                "date",
-                "owers",
-                "payer_name",
-                "payer_weight",
-                "what",
-            ]
-            currencies = set()
-            for b in bills:
-                if "bill_type" not in b:
-                    b["bill_type"] = BillType.default_value()
-                if b.get("currency", "") in ["", "XXX"]:
-                    b["currency"] = g.project.default_currency
-                for a in attr:
-                    if a not in b:
-                        raise ValueError(
-                            _("Missing attribute: %(attribute)s", attribute=a)
-                        )
-                currencies.add(b["currency"])
-
-            # Additional checks if project has no default currency
-            if g.project.default_currency == CurrencyConverter.no_currency:
-                # If bills have currencies, they must be consistent
-                if len(currencies - {CurrencyConverter.no_currency}) >= 2:
-                    raise ValueError(
-                        _(
-                            "Cannot add bills in multiple currencies to a project without default "
-                            "currency"
-                        )
-                    )
-                # Strip currency from bills (since it's the same for every bill)
-                for b in bills:
-                    b["currency"] = CurrencyConverter.no_currency
-
-            g.project.import_bills(bills)
-
-            flash(_("Project successfully uploaded"))
-            return redirect(url_for("main.list_bills"))
         except ValueError as b:
             flash(b.args[0], category="danger")
     else:
