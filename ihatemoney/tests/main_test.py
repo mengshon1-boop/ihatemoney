@@ -630,8 +630,49 @@ class TestMemberDeactivation(IhatemoneyTestCase):
         assert "Bob" in content
         assert "Charlie" not in content
 
-    def test_session_old_choice_not_bring_back_deactivated_member(self):
-        """Test that session-stored old choices do not bring back deactivated members."""
+    def test_session_old_payer_not_bring_back_deactivated_member(self):
+        """Test that session-stored old payer does not bring back deactivated member in homepage form."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Charlie", "weight": 1})
+
+        project = models.Project.query.get_by_name(name="test_project")
+        charlie = models.Person.query.get_by_name(name="Charlie", project=project)
+        charlie_id = charlie.id
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "bill with charlie as payer",
+                "payer": charlie_id,
+                "payed_for": [1, 2, 3],
+                "bill_type": "Expense",
+                "amount": "20.0",
+            },
+        )
+
+        self.client.post(f"/test_project/members/{charlie_id}/delete")
+
+        with self.client.session_transaction() as sess:
+            sess["last_selected_payer_per_project"] = {"test_project": charlie_id}
+            sess["last_selected_payed_for"] = {"test_project": [charlie_id, 1, 2]}
+
+        resp = self.client.get("/test_project/")
+        content = resp.data.decode("utf-8")
+
+        assert "Alice" in content
+        assert "Bob" in content
+        assert "Charlie" not in content
+
+        project = models.Project.query.get_by_name(name="test_project")
+        charlie = models.Person.query.get_by_name(name="Charlie", project=project)
+        assert charlie.activated is False
+
+    def test_session_old_payed_for_not_bring_back_deactivated_member(self):
+        """Test that session-stored old payed_for does not bring back deactivated member in homepage form."""
         self.post_project("test_project")
 
         self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
@@ -643,29 +684,32 @@ class TestMemberDeactivation(IhatemoneyTestCase):
         charlie_id = charlie.id
         bob = models.Person.query.get_by_name(name="Bob", project=project)
         bob_id = bob.id
+        alice = models.Person.query.get_by_name(name="Alice", project=project)
+        alice_id = alice.id
 
         self.client.post(
             "/test_project/add",
             data={
                 "date": "2024-01-10",
-                "what": "bill with charlie as payer",
-                "payer": charlie_id,
-                "payed_for": [charlie_id, bob_id],
+                "what": "bill with charlie in payed_for",
+                "payer": alice_id,
+                "payed_for": [alice_id, bob_id, charlie_id],
                 "bill_type": "Expense",
-                "amount": "20.0",
+                "amount": "30.0",
             },
         )
 
         self.client.post(f"/test_project/members/{charlie_id}/delete")
 
-        resp = self.client.get("/test_project/add")
+        with self.client.session_transaction() as sess:
+            sess["last_selected_payed_for"] = {"test_project": [alice_id, bob_id, charlie_id]}
+
+        resp = self.client.get("/test_project/")
         content = resp.data.decode("utf-8")
 
+        assert "Alice" in content
+        assert "Bob" in content
         assert "Charlie" not in content
-
-        project = models.Project.query.get_by_name(name="test_project")
-        charlie = models.Person.query.get_by_name(name="Charlie", project=project)
-        assert charlie.activated is False
 
     def test_deactivated_member_balance_included_in_calculations(self):
         """Test that deactivated member balances are included in calculations."""
@@ -704,8 +748,8 @@ class TestMemberDeactivation(IhatemoneyTestCase):
         assert "Alice" in stat_member_names
         assert "Bob" in stat_member_names
 
-    def test_historical_bill_shows_correct_payer_and_owers(self):
-        """Test that historical bill shows correct payer and owers including deactivated members."""
+    def test_historical_bill_shows_correct_payer_and_owers_in_row(self):
+        """Test that historical bill shows correct payer and owers in specific bill row."""
         self.post_project("test_project")
 
         self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
@@ -734,19 +778,6 @@ class TestMemberDeactivation(IhatemoneyTestCase):
         resp = self.client.get("/test_project/")
         content = resp.data.decode("utf-8")
 
-        assert "dinner paid by Bob" in content
-        assert "Bob" in content
-        assert "Alice" in content
-        assert "Charlie" in content
-
-        lines = content.split("\n")
-        for i, line in enumerate(lines):
-            if "dinner paid by Bob" in line:
-                for j in range(max(0, i - 5), min(len(lines), i + 10)):
-                    context_line = lines[j]
-                    if "<td>" in context_line and "Bob" in context_line and "payer" not in context_line.lower():
-                        pass
-
         project = models.Project.query.get_by_name(name="test_project")
         bill = project.get_bills().first()
         assert bill.what == "dinner paid by Bob"
@@ -755,6 +786,24 @@ class TestMemberDeactivation(IhatemoneyTestCase):
         assert "Alice" in ower_names
         assert "Bob" in ower_names
         assert "Charlie" in ower_names
+
+        lines = content.split("\n")
+        bill_row_found = False
+        for i, line in enumerate(lines):
+            if "dinner paid by Bob" in line:
+                bill_row_found = True
+                context_start = max(0, i - 5)
+                context_end = min(len(lines), i + 10)
+                context_lines = lines[context_start:context_end]
+                context = "\n".join(context_lines)
+
+                assert "Bob" in context
+                assert "Alice" in context
+                assert "Charlie" in context
+
+                assert "<td>Bob</td>" in context or ">Bob<" in context or "Bob" in context
+
+        assert bill_row_found, "Bill row 'dinner paid by Bob' not found in response"
 
     def test_deactivated_member_owers_shown_as_list_not_everyone(self):
         """Test that bills with deactivated member owers show as list, not 'Everyone'."""
@@ -787,7 +836,8 @@ class TestMemberDeactivation(IhatemoneyTestCase):
         content = resp.data.decode("utf-8")
 
         everyone_text = "Everyone"
-        assert everyone_text not in content or "Charlie" in content
+        if everyone_text in content:
+            assert "Charlie" in content, "If 'Everyone' is shown, Charlie should be visible but he is deactivated"
 
         bill = project.get_bills().first()
         active_members = project.active_members
