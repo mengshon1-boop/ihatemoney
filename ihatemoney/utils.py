@@ -569,11 +569,5 @@ class ImportResult:
         for error in self.errors:
             messages.append(_("Row %(row)d: %(message)s", row=error["row"], message=error["message"]))
         for skip in self.skipped:
-            if skip["external_id"]:
-                messages.append(
-                    _("Row %(row)d: Skipped - external_id '%(id)s' already exists",
-                      row=skip["row"], id=skip["external_id"])
-                )
-            else:
-                messages.append(_("Row %(row)d: %(message)s", row=skip["row"], message=skip["message"]))
+            messages.append(_("Row %(row)d: %(message)s", row=skip["row"], message=skip["message"]))
         return messages

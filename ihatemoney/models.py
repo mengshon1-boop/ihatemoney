@@ -499,10 +499,18 @@ class Project(db.Model):
 
             if external_id:
                 if external_id in existing_external_ids:
-                    result.add_skipped(row_num, "external_id already exists in project", external_id)
+                    result.add_skipped(
+                        row_num,
+                        f"Skipped - external_id '{external_id}' already exists in project",
+                        external_id
+                    )
                     continue
                 if external_id in seen_external_ids_in_csv:
-                    result.add_skipped(row_num, "duplicate external_id in this CSV", external_id)
+                    result.add_skipped(
+                        row_num,
+                        f"Skipped - duplicate external_id '{external_id}' in this CSV",
+                        external_id
+                    )
                     continue
                 seen_external_ids_in_csv.add(external_id)
 

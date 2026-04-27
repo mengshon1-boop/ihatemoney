@@ -15,24 +15,27 @@ class TestSimpleCSVImport(IhatemoneyTestCase):
         """Generate CSV data with simplified format"""
         return list_of_dicts2csv(rows)
 
-    def import_project(self, project_id, data, expect_success=True):
+    def import_project(self, project_id, data, expect_success=True, follow_redirects=False):
         """Import bills and check the result.
 
         Args:
             project_id: Project ID
             data: Form data containing the file
             expect_success: Whether to expect the import to succeed completely
+            follow_redirects: Whether to follow redirects (to check flash messages)
         """
         resp = self.client.post(
             f"/{project_id}/import",
             data=data,
+            follow_redirects=follow_redirects,
         )
-        if expect_success:
-            assert resp.status_code in [302, 303]
-            assert "/edit" not in resp.headers.get("Location", "")
-        else:
-            assert resp.status_code in [302, 303]
-            assert "/edit" in resp.headers.get("Location", "") or "error" in resp.headers.get("Location", "").lower()
+        if not follow_redirects:
+            if expect_success:
+                assert resp.status_code in [302, 303]
+                assert "/edit" not in resp.headers.get("Location", "")
+            else:
+                assert resp.status_code in [302, 303]
+                assert "/edit" in resp.headers.get("Location", "") or "error" in resp.headers.get("Location", "").lower()
         return resp
 
     def test_import_simple_csv_success(self):
@@ -443,3 +446,111 @@ class TestSimpleCSVImport(IhatemoneyTestCase):
 
         bills = project.get_pretty_bills()
         assert len(bills) == 0
+
+    def test_import_flash_messages_contains_row_numbers(self):
+        """Test that flash messages contain row numbers for errors"""
+        self.post_project("testimport", default_currency="EUR")
+        self.login("testimport")
+        self.create_members("testimport", ["Alice", "Bob"])
+
+        csv_rows = [
+            {
+                "date": "2024-01-15",
+                "payer": "Alice",
+                "amount": "100.00",
+                "what": "Valid bill",
+                "owers": "Alice, Bob",
+            },
+            {
+                "date": "invalid-date",
+                "payer": "Bob",
+                "amount": "50.00",
+                "what": "Invalid date",
+                "owers": "Alice, Bob",
+            },
+            {
+                "date": "2024-01-17",
+                "payer": "NonExistent",
+                "amount": "75.00",
+                "what": "Invalid payer",
+                "owers": "Alice, Bob",
+            },
+        ]
+
+        csv_data = self.generate_simple_csv_data(csv_rows)
+        resp = self.import_project(
+            "testimport",
+            {"file": (csv_data, "bills.csv")},
+            follow_redirects=True
+        )
+
+        resp_content = resp.data.decode("utf-8")
+
+        assert "Row 3" in resp_content
+        assert "Row 4" in resp_content
+
+        assert "invalid date format" in resp_content.lower()
+        assert "payer" in resp_content.lower()
+        assert "Nonexistent" in resp_content or "not found" in resp_content.lower()
+
+    def test_import_flash_messages_distinguish_duplicate_types(self):
+        """Test that flash messages distinguish between DB duplicate and CSV duplicate"""
+        self.post_project("testimport", default_currency="EUR")
+        self.login("testimport")
+        self.create_members("testimport", ["Alice", "Bob"])
+
+        csv_rows_1 = [
+            {
+                "date": "2024-01-15",
+                "payer": "Alice",
+                "amount": "100.00",
+                "what": "Original bill",
+                "owers": "Alice, Bob",
+                "external_id": "ext_db_001",
+            },
+        ]
+
+        csv_data_1 = self.generate_simple_csv_data(csv_rows_1)
+        self.import_project("testimport", {"file": (csv_data_1, "bills.csv")})
+
+        csv_rows_2 = [
+            {
+                "date": "2024-01-16",
+                "payer": "Alice",
+                "amount": "100.00",
+                "what": "New bill 1",
+                "owers": "Alice, Bob",
+                "external_id": "ext_csv_001",
+            },
+            {
+                "date": "2024-01-17",
+                "payer": "Alice",
+                "amount": "200.00",
+                "what": "DB duplicate",
+                "owers": "Alice, Bob",
+                "external_id": "ext_db_001",
+            },
+            {
+                "date": "2024-01-18",
+                "payer": "Alice",
+                "amount": "300.00",
+                "what": "CSV duplicate",
+                "owers": "Alice, Bob",
+                "external_id": "ext_csv_001",
+            },
+        ]
+
+        csv_data_2 = self.generate_simple_csv_data(csv_rows_2)
+        resp = self.import_project(
+            "testimport",
+            {"file": (csv_data_2, "bills.csv")},
+            follow_redirects=True
+        )
+
+        resp_content = resp.data.decode("utf-8")
+
+        assert "already exists in project" in resp_content
+        assert "in this CSV" in resp_content
+
+        assert "ext_db_001" in resp_content
+        assert "ext_csv_001" in resp_content
