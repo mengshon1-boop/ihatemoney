@@ -486,6 +486,11 @@ def get_owers_label(active_members, bill_owers):
     """
     active_set = set(active_members)
     owers_set = set(bill_owers)
+
+    deactivated_owers = owers_set - active_set
+    if deactivated_owers:
+        return ("list", bill_owers)
+
     if active_set.issubset(owers_set):
         return ("everyone", None)
     excluded = [m for m in active_members if m not in owers_set]
