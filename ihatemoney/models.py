@@ -359,10 +359,11 @@ class Project(db.Model):
         bills = self.get_bills()
         pretty_bills = []
         for bill in bills:
+            sorted_owers = sorted(bill.owers, key=lambda o: o.name)
             if export_format == "json":
-                owers = [ower.name for ower in bill.owers]
+                owers = [ower.name for ower in sorted_owers]
             else:
-                owers = ", ".join([ower.name for ower in bill.owers])
+                owers = ", ".join([ower.name for ower in sorted_owers])
 
             pretty_bills.append(
                 {
@@ -426,7 +427,7 @@ class Project(db.Model):
         db.session.commit()
 
         # Import bills not already in the project
-        project_bills = self.get_pretty_bills()
+        project_bills = self.get_pretty_bills(export_format="json")
         id_dict = {m.name: m.id for m in self.members}
         for b in bills:
             same = False
