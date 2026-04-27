@@ -654,27 +654,29 @@ def invite():
 @main.route("/<project_id>/")
 def list_bills():
     bill_form = get_billform_for(g.project)
-    # Used for CSRF validation
     csrf_form = EmptyForm()
-    # set the last selected payer and last selected owers as default choice if they exist
+    active_member_ids = {m.id for m in g.project.active_members}
+
     if "last_selected_payer_per_project" in session:
         if g.project.id in session["last_selected_payer_per_project"]:
-            bill_form.payer.data = session["last_selected_payer_per_project"][
-                g.project.id
-            ]
-    # for backward compatibility, should be removed at some point
+            last_payer = session["last_selected_payer_per_project"][g.project.id]
+            if last_payer in active_member_ids:
+                bill_form.payer.data = last_payer
     else:
         if "last_selected_payer" in session:
-            bill_form.payer.data = session["last_selected_payer"]
+            last_payer = session["last_selected_payer"]
+            if last_payer in active_member_ids:
+                bill_form.payer.data = last_payer
+
     if (
         "last_selected_payed_for" in session
         and g.project.id in session["last_selected_payed_for"]
     ):
-        bill_form.payed_for.data = session["last_selected_payed_for"][g.project.id]
+        last_payed_for = session["last_selected_payed_for"][g.project.id]
+        filtered_payed_for = [mid for mid in last_payed_for if mid in active_member_ids]
+        if filtered_payed_for:
+            bill_form.payed_for.data = filtered_payed_for
 
-    # Each item will be a (weight_sum, Bill) tuple.
-    # TODO: improve this awkward result using column_property:
-    # https://docs.sqlalchemy.org/en/14/orm/mapped_sql_expr.html.
     weighted_bills = g.project.get_bill_weights_ordered().paginate(
         per_page=100, error_out=True
     )
