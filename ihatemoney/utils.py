@@ -305,17 +305,22 @@ def get_members(file):
 def same_bill(bill1, bill2):
     attr = [
         "what",
-        "bill_type",
         "payer_name",
         "payer_weight",
-        "amount",
         "currency",
         "date",
-        "owers",
     ]
     for a in attr:
         if bill1[a] != bill2[a]:
             return False
+    bill1_type = bill1.get("bill_type", "Expense")
+    bill2_type = bill2.get("bill_type", "Expense")
+    if bill1_type != bill2_type:
+        return False
+    if round(bill1["amount"], 2) != round(bill2["amount"], 2):
+        return False
+    if sorted(bill1["owers"]) != sorted(bill2["owers"]):
+        return False
     return True
 
 
