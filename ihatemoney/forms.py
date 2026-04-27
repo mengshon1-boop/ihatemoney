@@ -35,6 +35,7 @@ from wtforms.validators import (
     DataRequired,
     Email,
     EqualTo,
+    InputRequired,
     NumberRange,
     Optional,
     ValidationError,
@@ -444,7 +445,7 @@ class BillForm(FlaskForm):
             raise ValidationError(msg)
 
 
-class HiddenCommaDecimalField(HiddenField, CommaDecimalField):
+class HiddenCommaDecimalField(CommaDecimalField, HiddenField):
     pass
 
 
@@ -455,9 +456,9 @@ class HiddenIntegerField(HiddenField, IntegerField):
 class SettlementForm(FlaskForm):
     """Used internally for validation, not directly visible to users"""
 
-    amount = HiddenCommaDecimalField("Amount", validators=[DataRequired()])
-    sender_id = HiddenIntegerField("Sender", validators=[DataRequired()])
-    receiver_id = HiddenIntegerField("Receiver", validators=[DataRequired()])
+    amount = HiddenCommaDecimalField("Amount", validators=[InputRequired()])
+    sender_id = HiddenIntegerField("Sender", validators=[InputRequired()])
+    receiver_id = HiddenIntegerField("Receiver", validators=[InputRequired()])
 
 
 class MemberForm(FlaskForm):

@@ -1522,6 +1522,386 @@ class TestBudget(IhatemoneyTestCase):
                 0.0 != rounded_amount
             ), f"{t['amount']} is equal to zero after rounding"
 
+    def test_settle_create_success(self):
+        self.post_project("raclette")
+        self.client.post("/raclette/members/add", data={"name": "alice"})
+        self.client.post("/raclette/members/add", data={"name": "bob"})
+
+        self.client.post(
+            "/raclette/add",
+            data={
+                "date": "2024-01-01",
+                "what": "dinner",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "20",
+            },
+        )
+
+        project = self.get_project("raclette")
+        transactions = project.get_transactions_to_settle_bill()
+        assert len(transactions) == 1
+
+        t = transactions[0]
+        ower = t["ower"]
+        receiver = t["receiver"]
+        amount = t["amount"]
+
+        resp = self.client.get("/raclette/settle_bills")
+        assert resp.status_code == 200
+        html = resp.data.decode("utf-8")
+
+        amount_match = re.search(r'input.*name="amount".*value="([^"]+)"', html)
+        sender_match = re.search(r'input.*name="sender_id".*value="([^"]+)"', html)
+        receiver_match = re.search(r'input.*name="receiver_id".*value="([^"]+)"', html)
+
+        assert amount_match is not None, "Could not find amount field in page"
+        assert sender_match is not None, "Could not find sender_id field in page"
+        assert receiver_match is not None, "Could not find receiver_id field in page"
+
+        page_amount = amount_match.group(1)
+        page_sender_id = int(sender_match.group(1))
+        page_receiver_id = int(receiver_match.group(1))
+
+        assert float(page_amount) == amount
+        assert page_sender_id == ower.id
+        assert page_receiver_id == receiver.id
+
+        resp = self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": page_amount,
+                "sender_id": page_sender_id,
+                "receiver_id": page_receiver_id,
+            },
+            follow_redirects=True,
+        )
+
+        assert "Settlement bill has been successfully added" in resp.data.decode("utf-8")
+        bill = project.get_newest_bill()
+        assert bill.bill_type == models.BillType.REIMBURSEMENT
+        assert bill.what == "Settlement"
+        assert bill.amount == amount
+
+        assert bill.payer_id == ower.id, "payer should be the ower (who pays)"
+        ower_ids = [o.id for o in bill.owers]
+        assert receiver.id in ower_ids, "receiver should be in owers (who receives)"
+
+        transactions_after = project.get_transactions_to_settle_bill()
+        assert len(transactions_after) == 0
+
+    def test_settle_invalid_member(self):
+        self.post_project("raclette")
+        self.client.post("/raclette/members/add", data={"name": "alice"})
+        self.client.post("/raclette/members/add", data={"name": "bob"})
+
+        self.client.post(
+            "/raclette/add",
+            data={
+                "date": "2024-01-01",
+                "what": "dinner",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "20",
+            },
+        )
+
+        project = self.get_project("raclette")
+        transactions = project.get_transactions_to_settle_bill()
+        t = transactions[0]
+
+        resp = self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": t["amount"],
+                "sender_id": 999,
+                "receiver_id": t["receiver"].id,
+            },
+            follow_redirects=True,
+        )
+        assert "Invalid participant" in resp.data.decode("utf-8")
+
+        resp = self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": t["amount"],
+                "sender_id": t["ower"].id,
+                "receiver_id": 999,
+            },
+            follow_redirects=True,
+        )
+        assert "Invalid participant" in resp.data.decode("utf-8")
+
+        bills_count = project.get_bills().count()
+        assert bills_count == 1
+
+    def test_settle_zero_amount(self):
+        self.post_project("raclette")
+        self.client.post("/raclette/members/add", data={"name": "alice"})
+        self.client.post("/raclette/members/add", data={"name": "bob"})
+
+        self.client.post(
+            "/raclette/add",
+            data={
+                "date": "2024-01-01",
+                "what": "dinner",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "20",
+            },
+        )
+
+        project = self.get_project("raclette")
+        transactions = project.get_transactions_to_settle_bill()
+        t = transactions[0]
+
+        resp = self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": "0",
+                "sender_id": t["ower"].id,
+                "receiver_id": t["receiver"].id,
+            },
+            follow_redirects=True,
+        )
+        assert "Amount must be greater than zero" in resp.data.decode("utf-8")
+
+        resp = self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": "-5",
+                "sender_id": t["ower"].id,
+                "receiver_id": t["receiver"].id,
+            },
+            follow_redirects=True,
+        )
+        assert "Amount must be greater than zero" in resp.data.decode("utf-8")
+
+        bills_count = project.get_bills().count()
+        assert bills_count == 1
+
+    def test_settle_same_sender_receiver(self):
+        self.post_project("raclette")
+        self.client.post("/raclette/members/add", data={"name": "alice"})
+
+        resp = self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": "10",
+                "sender_id": 1,
+                "receiver_id": 1,
+            },
+            follow_redirects=True,
+        )
+        assert "Cannot settle with yourself" in resp.data.decode("utf-8")
+
+        project = self.get_project("raclette")
+        bills_count = project.get_bills().count()
+        assert bills_count == 0
+
+    def test_settle_balance_change(self):
+        self.post_project("raclette")
+        self.client.post("/raclette/members/add", data={"name": "alice"})
+        self.client.post("/raclette/members/add", data={"name": "bob"})
+
+        self.client.post(
+            "/raclette/add",
+            data={
+                "date": "2024-01-01",
+                "what": "dinner",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "20",
+            },
+        )
+
+        project = self.get_project("raclette")
+        alice = project.members[0]
+        bob = project.members[1]
+
+        balance_before = project.balance
+        assert balance_before[alice.id] == 10.0
+        assert balance_before[bob.id] == -10.0
+
+        transactions = project.get_transactions_to_settle_bill()
+        assert len(transactions) == 1
+        t = transactions[0]
+
+        assert t["ower"].id == bob.id
+        assert t["receiver"].id == alice.id
+        assert t["amount"] == 10.0
+
+        resp = self.client.get("/raclette/settle_bills")
+        assert resp.status_code == 200
+        html = resp.data.decode("utf-8")
+
+        amount_match = re.search(r'input.*name="amount".*value="([^"]+)"', html)
+        sender_match = re.search(r'input.*name="sender_id".*value="([^"]+)"', html)
+        receiver_match = re.search(r'input.*name="receiver_id".*value="([^"]+)"', html)
+
+        assert amount_match is not None
+        assert sender_match is not None
+        assert receiver_match is not None
+
+        self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": amount_match.group(1),
+                "sender_id": int(sender_match.group(1)),
+                "receiver_id": int(receiver_match.group(1)),
+            },
+        )
+
+        balance_after = project.balance
+        assert balance_after[alice.id] == 0.0
+        assert balance_after[bob.id] == 0.0
+
+        bill = project.get_newest_bill()
+        assert bill.payer_id == bob.id, "payer should be bob (the ower who pays)"
+        ower_ids = [o.id for o in bill.owers]
+        assert alice.id in ower_ids, "alice should be in owers (the receiver)"
+
+        transactions_after = project.get_transactions_to_settle_bill()
+        assert len(transactions_after) == 0
+
+    def test_settle_multiple_transactions(self):
+        self.post_project("raclette")
+        self.client.post("/raclette/members/add", data={"name": "zorglub"})
+        self.client.post("/raclette/members/add", data={"name": "jeanne"})
+        self.client.post("/raclette/members/add", data={"name": "tata"})
+        self.client.post("/raclette/members/add", data={"name": "pépé"})
+
+        self.client.post(
+            "/raclette/add",
+            data={
+                "date": "2011-08-10",
+                "what": "fromage à raclette",
+                "payer": 1,
+                "payed_for": [1, 2, 3],
+                "bill_type": "Expense",
+                "amount": "10.0",
+            },
+        )
+        self.client.post(
+            "/raclette/add",
+            data={
+                "date": "2011-08-10",
+                "what": "red wine",
+                "payer": 2,
+                "payed_for": [1],
+                "bill_type": "Expense",
+                "amount": "20",
+            },
+        )
+        self.client.post(
+            "/raclette/add",
+            data={
+                "date": "2011-08-10",
+                "what": "delicatessen",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "10",
+            },
+        )
+
+        project = self.get_project("raclette")
+        transactions = project.get_transactions_to_settle_bill()
+        assert len(transactions) > 1, f"Expected multiple transactions, got {len(transactions)}"
+
+        resp = self.client.get("/raclette/settle_bills")
+        assert resp.status_code == 200
+        html = resp.data.decode("utf-8")
+
+        form_pattern = r'<form[^>]*>.*?<button[^>]*type="submit".*?</form>'
+        form_matches = list(re.finditer(form_pattern, html, re.DOTALL))
+        assert len(form_matches) == len(
+            transactions
+        ), f"Expected {len(transactions)} forms, got {len(form_matches)}"
+
+        for idx, (form_match, expected_t) in enumerate(zip(form_matches, transactions)):
+            form_html = form_match.group(0)
+            expected_ower = expected_t["ower"]
+            expected_receiver = expected_t["receiver"]
+            expected_amount = expected_t["amount"]
+
+            amount_match = re.search(
+                r'input[^>]*name="amount"[^>]*value="([^"]+)"', form_html
+            )
+            sender_match = re.search(
+                r'input[^>]*name="sender_id"[^>]*value="([^"]+)"', form_html
+            )
+            receiver_match = re.search(
+                r'input[^>]*name="receiver_id"[^>]*value="([^"]+)"', form_html
+            )
+            button_match = re.search(r'<button[^>]*type="submit"', form_html)
+
+            assert (
+                amount_match is not None
+            ), f"Form {idx}: Could not find amount field"
+            assert (
+                sender_match is not None
+            ), f"Form {idx}: Could not find sender_id field"
+            assert (
+                receiver_match is not None
+            ), f"Form {idx}: Could not find receiver_id field"
+            assert (
+                button_match is not None
+            ), f"Form {idx}: Could not find submit button"
+
+            page_amount = amount_match.group(1)
+            page_sender_id = int(sender_match.group(1))
+            page_receiver_id = int(receiver_match.group(1))
+
+            assert (
+                float(page_amount) == expected_amount
+            ), f"Form {idx}: amount mismatch, expected {expected_amount}, got {page_amount}"
+            assert (
+                page_sender_id == expected_ower.id
+            ), f"Form {idx}: sender_id mismatch, expected {expected_ower.id}, got {page_sender_id}"
+            assert (
+                page_receiver_id == expected_receiver.id
+            ), f"Form {idx}: receiver_id mismatch, expected {expected_receiver.id}, got {page_receiver_id}"
+
+        first_t = transactions[0]
+        first_form_html = form_matches[0].group(0)
+
+        amount_match = re.search(
+            r'input[^>]*name="amount"[^>]*value="([^"]+)"', first_form_html
+        )
+        sender_match = re.search(
+            r'input[^>]*name="sender_id"[^>]*value="([^"]+)"', first_form_html
+        )
+        receiver_match = re.search(
+            r'input[^>]*name="receiver_id"[^>]*value="([^"]+)"', first_form_html
+        )
+
+        resp = self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": amount_match.group(1),
+                "sender_id": int(sender_match.group(1)),
+                "receiver_id": int(receiver_match.group(1)),
+            },
+            follow_redirects=True,
+        )
+
+        assert "Settlement bill has been successfully added" in resp.data.decode("utf-8")
+        bill = project.get_newest_bill()
+        assert bill.bill_type == models.BillType.REIMBURSEMENT
+
+        assert (
+            bill.payer_id == first_t["ower"].id
+        ), "payer should be the ower (who pays)"
+        ower_ids = [o.id for o in bill.owers]
+        assert (
+            first_t["receiver"].id in ower_ids
+        ), "receiver should be in owers (who receives)"
+
     def test_access_other_projects(self):
         """Test that accessing or editing bills and participants from another project fails"""
         # Create project
