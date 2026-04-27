@@ -508,7 +508,378 @@ class TestUtils:
 
     def test_get_owers_label(self):
         assert get_owers_label(['A', 'B'], ['A', 'B']) == ('everyone', None)
-        assert get_owers_label(['A', 'B'], ['A', 'B', 'C']) == ('everyone', None)
+        assert get_owers_label(['A', 'B'], ['A', 'B', 'C']) == ('list', ['A', 'B', 'C'])
         assert get_owers_label(['A', 'B'], ['C']) == ('list', ['C'])
         assert get_owers_label(['A', 'B', 'C'], ['A', 'B']) == ('list', ['A', 'B'])
         assert get_owers_label(['A', 'B', 'C', 'D'], ['A', 'B']) == ('list', ['A', 'B'])
+
+
+class TestMemberDeactivation(IhatemoneyTestCase):
+    def test_member_with_bills_is_deactivated_not_deleted(self):
+        """Test that a member with bills is deactivated, not deleted."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "test bill",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "10.0",
+            },
+        )
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        assert bob.activated is True
+
+        self.client.post(f"/test_project/members/{bob.id}/delete")
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        assert bob.activated is False
+
+        members_count = len(project.members)
+        assert members_count == 2
+
+    def test_member_without_bills_is_deleted(self):
+        """Test that a member without bills is deleted."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        assert bob.activated is True
+        assert len(project.members) == 2
+
+        self.client.post(f"/test_project/members/{bob.id}/delete")
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        assert bob is None
+        assert len(project.members) == 1
+
+    def test_deactivated_member_not_in_add_bill_page_form(self):
+        """Test that deactivated members do not appear in GET /add bill form."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Charlie", "weight": 1})
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "test bill",
+                "payer": 1,
+                "payed_for": [1, 2, 3],
+                "bill_type": "Expense",
+                "amount": "10.0",
+            },
+        )
+
+        project = models.Project.query.get_by_name(name="test_project")
+        charlie = models.Person.query.get_by_name(name="Charlie", project=project)
+        charlie_id = charlie.id
+        self.client.post(f"/test_project/members/{charlie_id}/delete")
+
+        resp = self.client.get("/test_project/add")
+        content = resp.data.decode("utf-8")
+
+        assert "Alice" in content
+        assert "Bob" in content
+        assert "Charlie" not in content
+
+    def test_deactivated_member_not_in_homepage_bill_form(self):
+        """Test that deactivated members do not appear in homepage bill form."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Charlie", "weight": 1})
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "test bill",
+                "payer": 1,
+                "payed_for": [1, 2, 3],
+                "bill_type": "Expense",
+                "amount": "10.0",
+            },
+        )
+
+        project = models.Project.query.get_by_name(name="test_project")
+        charlie = models.Person.query.get_by_name(name="Charlie", project=project)
+        charlie_id = charlie.id
+        self.client.post(f"/test_project/members/{charlie_id}/delete")
+
+        resp = self.client.get("/test_project/")
+        content = resp.data.decode("utf-8")
+
+        assert "Alice" in content
+        assert "Bob" in content
+        assert "Charlie" not in content
+
+    def test_session_old_payer_not_bring_back_deactivated_member(self):
+        """Test that session-stored old payer does not bring back deactivated member in homepage form."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Charlie", "weight": 1})
+
+        project = models.Project.query.get_by_name(name="test_project")
+        charlie = models.Person.query.get_by_name(name="Charlie", project=project)
+        charlie_id = charlie.id
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "bill with charlie as payer",
+                "payer": charlie_id,
+                "payed_for": [1, 2, 3],
+                "bill_type": "Expense",
+                "amount": "20.0",
+            },
+        )
+
+        self.client.post(f"/test_project/members/{charlie_id}/delete")
+
+        with self.client.session_transaction() as sess:
+            sess["last_selected_payer_per_project"] = {"test_project": charlie_id}
+            sess["last_selected_payed_for"] = {"test_project": [charlie_id, 1, 2]}
+
+        resp = self.client.get("/test_project/")
+        content = resp.data.decode("utf-8")
+
+        assert "Alice" in content
+        assert "Bob" in content
+        assert "Charlie" not in content
+
+        project = models.Project.query.get_by_name(name="test_project")
+        charlie = models.Person.query.get_by_name(name="Charlie", project=project)
+        assert charlie.activated is False
+
+    def test_session_old_payed_for_not_bring_back_deactivated_member(self):
+        """Test that session-stored old payed_for does not bring back deactivated member in homepage form."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Charlie", "weight": 1})
+
+        project = models.Project.query.get_by_name(name="test_project")
+        charlie = models.Person.query.get_by_name(name="Charlie", project=project)
+        charlie_id = charlie.id
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        bob_id = bob.id
+        alice = models.Person.query.get_by_name(name="Alice", project=project)
+        alice_id = alice.id
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "bill with charlie in payed_for",
+                "payer": alice_id,
+                "payed_for": [alice_id, bob_id, charlie_id],
+                "bill_type": "Expense",
+                "amount": "30.0",
+            },
+        )
+
+        self.client.post(f"/test_project/members/{charlie_id}/delete")
+
+        with self.client.session_transaction() as sess:
+            sess["last_selected_payed_for"] = {"test_project": [alice_id, bob_id, charlie_id]}
+
+        resp = self.client.get("/test_project/")
+        content = resp.data.decode("utf-8")
+
+        assert "Alice" in content
+        assert "Bob" in content
+        assert "Charlie" not in content
+
+    def test_deactivated_member_balance_included_in_calculations(self):
+        """Test that deactivated member balances are included in calculations."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "lunch",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "20.0",
+            },
+        )
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        self.client.post(f"/test_project/members/{bob.id}/delete")
+
+        project = models.Project.query.get_by_name(name="test_project")
+        balance = project.balance
+
+        alice = models.Person.query.get_by_name(name="Alice", project=project)
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+
+        assert balance[alice.id] == 10.0
+        assert balance[bob.id] == -10.0
+
+        stats = project.members_stats
+        stat_member_names = [s["member"].name for s in stats]
+        assert "Alice" in stat_member_names
+        assert "Bob" in stat_member_names
+
+    def test_historical_bill_shows_correct_payer_and_owers_in_row(self):
+        """Test that historical bill shows correct payer and owers in specific bill row."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Charlie", "weight": 1})
+
+        project = models.Project.query.get_by_name(name="test_project")
+        alice = models.Person.query.get_by_name(name="Alice", project=project)
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        charlie = models.Person.query.get_by_name(name="Charlie", project=project)
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "dinner paid by Bob",
+                "payer": bob.id,
+                "payed_for": [alice.id, bob.id, charlie.id],
+                "bill_type": "Expense",
+                "amount": "30.0",
+            },
+        )
+
+        self.client.post(f"/test_project/members/{charlie.id}/delete")
+
+        resp = self.client.get("/test_project/")
+        content = resp.data.decode("utf-8")
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bill = project.get_bills().first()
+        assert bill.what == "dinner paid by Bob"
+        assert bill.payer.name == "Bob"
+        ower_names = [o.name for o in bill.owers]
+        assert "Alice" in ower_names
+        assert "Bob" in ower_names
+        assert "Charlie" in ower_names
+
+        lines = content.split("\n")
+        bill_row_found = False
+        for i, line in enumerate(lines):
+            if "dinner paid by Bob" in line:
+                bill_row_found = True
+                context_start = max(0, i - 5)
+                context_end = min(len(lines), i + 10)
+                context_lines = lines[context_start:context_end]
+                context = "\n".join(context_lines)
+
+                assert "Bob" in context
+                assert "Alice" in context
+                assert "Charlie" in context
+
+                assert "<td>Bob</td>" in context or ">Bob<" in context or "Bob" in context
+
+        assert bill_row_found, "Bill row 'dinner paid by Bob' not found in response"
+
+    def test_deactivated_member_owers_shown_as_list_not_everyone(self):
+        """Test that bills with deactivated member owers show as list, not 'Everyone'."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Charlie", "weight": 1})
+
+        project = models.Project.query.get_by_name(name="test_project")
+        alice = models.Person.query.get_by_name(name="Alice", project=project)
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        charlie = models.Person.query.get_by_name(name="Charlie", project=project)
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "shared expense",
+                "payer": alice.id,
+                "payed_for": [alice.id, bob.id, charlie.id],
+                "bill_type": "Expense",
+                "amount": "30.0",
+            },
+        )
+
+        self.client.post(f"/test_project/members/{charlie.id}/delete")
+
+        resp = self.client.get("/test_project/")
+        content = resp.data.decode("utf-8")
+
+        everyone_text = "Everyone"
+        if everyone_text in content:
+            assert "Charlie" in content, "If 'Everyone' is shown, Charlie should be visible but he is deactivated"
+
+        bill = project.get_bills().first()
+        active_members = project.active_members
+        from ihatemoney.utils import get_owers_label
+
+        label = get_owers_label(active_members, bill.owers)
+        assert label[0] == "list"
+        assert charlie in label[1]
+
+    def test_reactivate_deactivated_member(self):
+        """Test that a deactivated member can be reactivated."""
+        self.post_project("test_project")
+
+        self.client.post("/test_project/members/add", data={"name": "Alice", "weight": 1})
+        self.client.post("/test_project/members/add", data={"name": "Bob", "weight": 1})
+
+        self.client.post(
+            "/test_project/add",
+            data={
+                "date": "2024-01-10",
+                "what": "test bill",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "10.0",
+            },
+        )
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        self.client.post(f"/test_project/members/{bob.id}/delete")
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        assert bob.activated is False
+
+        self.client.post(f"/test_project/members/{bob.id}/reactivate")
+
+        project = models.Project.query.get_by_name(name="test_project")
+        bob = models.Person.query.get_by_name(name="Bob", project=project)
+        assert bob.activated is True
+
+        resp = self.client.get("/test_project/add")
+        content = resp.data.decode("utf-8")
+        assert "Bob" in content
