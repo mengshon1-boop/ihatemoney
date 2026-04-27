@@ -1544,12 +1544,36 @@ class TestBudget(IhatemoneyTestCase):
         assert len(transactions) == 1
 
         t = transactions[0]
+        ower = t["ower"]
+        receiver = t["receiver"]
+        amount = t["amount"]
+
+        resp = self.client.get("/raclette/settle_bills")
+        assert resp.status_code == 200
+        html = resp.data.decode("utf-8")
+
+        amount_match = re.search(r'input.*name="amount".*value="([^"]+)"', html)
+        sender_match = re.search(r'input.*name="sender_id".*value="([^"]+)"', html)
+        receiver_match = re.search(r'input.*name="receiver_id".*value="([^"]+)"', html)
+
+        assert amount_match is not None, "Could not find amount field in page"
+        assert sender_match is not None, "Could not find sender_id field in page"
+        assert receiver_match is not None, "Could not find receiver_id field in page"
+
+        page_amount = amount_match.group(1)
+        page_sender_id = int(sender_match.group(1))
+        page_receiver_id = int(receiver_match.group(1))
+
+        assert float(page_amount) == amount
+        assert page_sender_id == ower.id
+        assert page_receiver_id == receiver.id
+
         resp = self.client.post(
             "/raclette/settle",
             data={
-                "amount": t["amount"],
-                "sender_id": t["ower"].id,
-                "receiver_id": t["receiver"].id,
+                "amount": page_amount,
+                "sender_id": page_sender_id,
+                "receiver_id": page_receiver_id,
             },
             follow_redirects=True,
         )
@@ -1558,7 +1582,11 @@ class TestBudget(IhatemoneyTestCase):
         bill = project.get_newest_bill()
         assert bill.bill_type == models.BillType.REIMBURSEMENT
         assert bill.what == "Settlement"
-        assert bill.amount == t["amount"]
+        assert bill.amount == amount
+
+        assert bill.payer_id == ower.id, "payer should be the ower (who pays)"
+        ower_ids = [o.id for o in bill.owers]
+        assert receiver.id in ower_ids, "receiver should be in owers (who receives)"
 
         transactions_after = project.get_transactions_to_settle_bill()
         assert len(transactions_after) == 0
@@ -1707,18 +1735,35 @@ class TestBudget(IhatemoneyTestCase):
         assert t["receiver"].id == alice.id
         assert t["amount"] == 10.0
 
+        resp = self.client.get("/raclette/settle_bills")
+        assert resp.status_code == 200
+        html = resp.data.decode("utf-8")
+
+        amount_match = re.search(r'input.*name="amount".*value="([^"]+)"', html)
+        sender_match = re.search(r'input.*name="sender_id".*value="([^"]+)"', html)
+        receiver_match = re.search(r'input.*name="receiver_id".*value="([^"]+)"', html)
+
+        assert amount_match is not None
+        assert sender_match is not None
+        assert receiver_match is not None
+
         self.client.post(
             "/raclette/settle",
             data={
-                "amount": t["amount"],
-                "sender_id": t["ower"].id,
-                "receiver_id": t["receiver"].id,
+                "amount": amount_match.group(1),
+                "sender_id": int(sender_match.group(1)),
+                "receiver_id": int(receiver_match.group(1)),
             },
         )
 
         balance_after = project.balance
         assert balance_after[alice.id] == 0.0
         assert balance_after[bob.id] == 0.0
+
+        bill = project.get_newest_bill()
+        assert bill.payer_id == bob.id, "payer should be bob (the ower who pays)"
+        ower_ids = [o.id for o in bill.owers]
+        assert alice.id in ower_ids, "alice should be in owers (the receiver)"
 
         transactions_after = project.get_transactions_to_settle_bill()
         assert len(transactions_after) == 0
