@@ -1,5 +1,7 @@
 import ast
 import csv
+import datetime
+import decimal
 import email.utils
 from enum import Enum
 from io import BytesIO, StringIO, TextIOWrapper
@@ -493,3 +495,85 @@ def get_owers_label(active_members, bill_owers):
     if active_owers_count > len(active_members) / 2 + 1:
         return ("everyone_but", excluded)
     return ("list", bill_owers)
+
+
+def parse_simple_csv(csv_to_convert):
+    """Parse a CSV file with simplified format for bill import.
+
+    Expected columns: date, payer, amount, what, owers, external_id (optional)
+
+    Returns a list of dictionaries with row numbers for error reporting.
+    """
+    csv_file = TextIOWrapper(csv_to_convert, encoding="utf-8")
+    reader = csv.DictReader(csv_file)
+
+    required_fields = ["date", "payer", "amount", "what", "owers"]
+    for field in required_fields:
+        if field not in reader.fieldnames:
+            raise ValueError(_("Missing required column: %(column)s", column=field))
+
+    result = []
+    for row_num, row in enumerate(reader, start=2):
+        item = {
+            "row_num": row_num,
+            "date": row.get("date", "").strip(),
+            "payer": row.get("payer", "").strip(),
+            "amount": row.get("amount", "").strip(),
+            "what": row.get("what", "").strip(),
+            "owers": row.get("owers", "").strip(),
+            "external_id": row.get("external_id", "").strip() if "external_id" in row else None,
+        }
+        if item["external_id"] == "":
+            item["external_id"] = None
+        result.append(item)
+
+    return result
+
+
+class ImportResult:
+    """Container for import results with detailed error reporting."""
+
+    def __init__(self):
+        self.success_count = 0
+        self.skipped_count = 0
+        self.errors = []
+        self.skipped = []
+        self.created_bills = []
+
+    def add_error(self, row_num, message):
+        self.errors.append({"row": row_num, "message": message})
+
+    def add_skipped(self, row_num, message, external_id=None):
+        self.skipped_count += 1
+        self.skipped.append({"row": row_num, "message": message, "external_id": external_id})
+
+    def add_success(self, bill):
+        self.success_count += 1
+        self.created_bills.append(bill)
+
+    def has_errors(self):
+        return len(self.errors) > 0
+
+    def get_summary(self):
+        parts = []
+        if self.success_count > 0:
+            parts.append(_("%(count)s bills imported successfully", count=self.success_count))
+        if self.skipped_count > 0:
+            parts.append(_("%(count)s bills skipped", count=self.skipped_count))
+        if self.has_errors():
+            parts.append(_("%(count)s errors encountered", count=len(self.errors)))
+        return "; ".join(parts)
+
+    def get_error_messages(self):
+        messages = []
+        for error in self.errors:
+            messages.append(_("Row %(row)d: %(message)s", row=error["row"], message=error["message"]))
+        for skip in self.skipped:
+            if skip["external_id"]:
+                messages.append(
+                    _("Row %(row)d: Skipped - external_id '%(id)s' already exists",
+                      row=skip["row"], id=skip["external_id"])
+                )
+            else:
+                messages.append(_("Row %(row)d: %(message)s", row=skip["row"], message=skip["message"]))
+        return messages
