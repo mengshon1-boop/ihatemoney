@@ -877,15 +877,24 @@ def add_settlement_bill():
         )
         return redirect(url_for(".settle_bill"))
 
-    # Ensure that the sender and receiver ID are valid and part of this project
     receiver_id = form.receiver_id.data
     sender_id = form.sender_id.data
+    amount = form.amount.data
 
-    if not g.project.has_member(sender_id):
+    if not g.project.has_member(sender_id) or not g.project.has_member(receiver_id):
+        flash(_("Invalid participant."), category="danger")
+        return redirect(url_for(".settle_bill"))
+
+    if sender_id == receiver_id:
+        flash(_("Cannot settle with yourself."), category="danger")
+        return redirect(url_for(".settle_bill"))
+
+    if amount <= 0:
+        flash(_("Amount must be greater than zero."), category="danger")
         return redirect(url_for(".settle_bill"))
 
     settlement = Bill(
-        amount=form.amount.data,
+        amount=amount,
         date=datetime.datetime.today(),
         owers=[Person.query.get(receiver_id, g.project)],
         payer_id=sender_id,
@@ -893,7 +902,6 @@ def add_settlement_bill():
         bill_type=BillType.REIMBURSEMENT,
         what=_("Settlement"),
     )
-    session.update()
 
     db.session.add(settlement)
     db.session.commit()

@@ -1522,6 +1522,207 @@ class TestBudget(IhatemoneyTestCase):
                 0.0 != rounded_amount
             ), f"{t['amount']} is equal to zero after rounding"
 
+    def test_settle_create_success(self):
+        self.post_project("raclette")
+        self.client.post("/raclette/members/add", data={"name": "alice"})
+        self.client.post("/raclette/members/add", data={"name": "bob"})
+
+        self.client.post(
+            "/raclette/add",
+            data={
+                "date": "2024-01-01",
+                "what": "dinner",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "20",
+            },
+        )
+
+        project = self.get_project("raclette")
+        transactions = project.get_transactions_to_settle_bill()
+        assert len(transactions) == 1
+
+        t = transactions[0]
+        resp = self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": t["amount"],
+                "sender_id": t["ower"].id,
+                "receiver_id": t["receiver"].id,
+            },
+            follow_redirects=True,
+        )
+
+        assert "Settlement bill has been successfully added" in resp.data.decode("utf-8")
+        bill = project.get_newest_bill()
+        assert bill.bill_type == models.BillType.REIMBURSEMENT
+        assert bill.what == "Settlement"
+        assert bill.amount == t["amount"]
+
+        transactions_after = project.get_transactions_to_settle_bill()
+        assert len(transactions_after) == 0
+
+    def test_settle_invalid_member(self):
+        self.post_project("raclette")
+        self.client.post("/raclette/members/add", data={"name": "alice"})
+        self.client.post("/raclette/members/add", data={"name": "bob"})
+
+        self.client.post(
+            "/raclette/add",
+            data={
+                "date": "2024-01-01",
+                "what": "dinner",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "20",
+            },
+        )
+
+        project = self.get_project("raclette")
+        transactions = project.get_transactions_to_settle_bill()
+        t = transactions[0]
+
+        resp = self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": t["amount"],
+                "sender_id": 999,
+                "receiver_id": t["receiver"].id,
+            },
+            follow_redirects=True,
+        )
+        assert "Invalid participant" in resp.data.decode("utf-8")
+
+        resp = self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": t["amount"],
+                "sender_id": t["ower"].id,
+                "receiver_id": 999,
+            },
+            follow_redirects=True,
+        )
+        assert "Invalid participant" in resp.data.decode("utf-8")
+
+        bills_count = project.get_bills().count()
+        assert bills_count == 1
+
+    def test_settle_zero_amount(self):
+        self.post_project("raclette")
+        self.client.post("/raclette/members/add", data={"name": "alice"})
+        self.client.post("/raclette/members/add", data={"name": "bob"})
+
+        self.client.post(
+            "/raclette/add",
+            data={
+                "date": "2024-01-01",
+                "what": "dinner",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "20",
+            },
+        )
+
+        project = self.get_project("raclette")
+        transactions = project.get_transactions_to_settle_bill()
+        t = transactions[0]
+
+        resp = self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": "0",
+                "sender_id": t["ower"].id,
+                "receiver_id": t["receiver"].id,
+            },
+            follow_redirects=True,
+        )
+        assert "Amount must be greater than zero" in resp.data.decode("utf-8")
+
+        resp = self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": "-5",
+                "sender_id": t["ower"].id,
+                "receiver_id": t["receiver"].id,
+            },
+            follow_redirects=True,
+        )
+        assert "Amount must be greater than zero" in resp.data.decode("utf-8")
+
+        bills_count = project.get_bills().count()
+        assert bills_count == 1
+
+    def test_settle_same_sender_receiver(self):
+        self.post_project("raclette")
+        self.client.post("/raclette/members/add", data={"name": "alice"})
+
+        resp = self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": "10",
+                "sender_id": 1,
+                "receiver_id": 1,
+            },
+            follow_redirects=True,
+        )
+        assert "Cannot settle with yourself" in resp.data.decode("utf-8")
+
+        project = self.get_project("raclette")
+        bills_count = project.get_bills().count()
+        assert bills_count == 0
+
+    def test_settle_balance_change(self):
+        self.post_project("raclette")
+        self.client.post("/raclette/members/add", data={"name": "alice"})
+        self.client.post("/raclette/members/add", data={"name": "bob"})
+
+        self.client.post(
+            "/raclette/add",
+            data={
+                "date": "2024-01-01",
+                "what": "dinner",
+                "payer": 1,
+                "payed_for": [1, 2],
+                "bill_type": "Expense",
+                "amount": "20",
+            },
+        )
+
+        project = self.get_project("raclette")
+        alice = project.members[0]
+        bob = project.members[1]
+
+        balance_before = project.balance
+        assert balance_before[alice.id] == 10.0
+        assert balance_before[bob.id] == -10.0
+
+        transactions = project.get_transactions_to_settle_bill()
+        assert len(transactions) == 1
+        t = transactions[0]
+
+        assert t["ower"].id == bob.id
+        assert t["receiver"].id == alice.id
+        assert t["amount"] == 10.0
+
+        self.client.post(
+            "/raclette/settle",
+            data={
+                "amount": t["amount"],
+                "sender_id": t["ower"].id,
+                "receiver_id": t["receiver"].id,
+            },
+        )
+
+        balance_after = project.balance
+        assert balance_after[alice.id] == 0.0
+        assert balance_after[bob.id] == 0.0
+
+        transactions_after = project.get_transactions_to_settle_bill()
+        assert len(transactions_after) == 0
+
     def test_access_other_projects(self):
         """Test that accessing or editing bills and participants from another project fails"""
         # Create project
